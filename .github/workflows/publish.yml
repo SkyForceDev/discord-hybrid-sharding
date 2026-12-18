@@ -36,7 +36,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24.x
-          registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
 
       - name: Install dependencies
@@ -53,12 +52,8 @@ jobs:
 
       - name: Publish to npm (Dry Run)
         if: ${{ inputs.dry_run }}
-        run: npm publish --access public --tag ${{ inputs.tag || 'latest' }} --dry-run
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public --tag ${{ inputs.tag || 'latest' }} --dry-run
 
       - name: Publish to npm (Live)
         if: ${{ !inputs.dry_run }}
-        run: npm publish --access public --tag ${{ inputs.tag || 'latest' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public --tag ${{ inputs.tag || 'latest' }}
