@@ -6,7 +6,7 @@ import { Child } from "../Structures/Child.js";
 import { ClusterHandler } from "../Structures/IPCHandler.js";
 import { BaseMessage, IPCMessage, RawMessage } from "../Structures/IPCMessage.js";
 import { Worker } from "../Structures/Worker.js";
-import { ClusterEvents, ClusterKillOptions, DjsDiscordClient, messageType } from "../types/shared"; // eslint-disable-line @typescript-eslint/no-unused-vars
+import { ClusterEvents, ClusterKillOptions, messageType } from "../types/shared";
 import { delayFor, generateNonce } from "../Util/Util";
 import { ClusterManager } from "./ClusterManager";
 
@@ -58,7 +58,7 @@ export class Cluster extends EventEmitter {
         CLUSTER_MANAGER: boolean;
         CLUSTER: number;
         CLUSTER_COUNT: number;
-        DISCORD_TOKEN: string;
+        DISCORD_TOKEN?: string;
     };
 
     /**
@@ -76,13 +76,14 @@ export class Cluster extends EventEmitter {
         append: () => void;
     };
 
-    messageHandler: any;
+    messageHandler?: ClusterHandler;
 
     /**
      * Whether the cluster's {@link DjsDiscordClient} is ready
      */
     ready: boolean;
     private isRespawning: boolean = false;
+    private _spawnCleanup?: () => void;
 
     /**
      * @param manager Manager that is creating this cluster
@@ -107,14 +108,18 @@ export class Cluster extends EventEmitter {
 
         this.totalShards = totalShards;
 
-        this.env = Object.assign({}, process.env, {
-            SHARD_LIST: this.shardList,
-            TOTAL_SHARDS: this.totalShards,
-            CLUSTER_MANAGER: true,
-            CLUSTER: this.id,
-            CLUSTER_COUNT: this.manager.totalClusters,
-            DISCORD_TOKEN: this.manager.token as string,
-        });
+        this.env = Object.assign(
+            {},
+            process.env,
+            {
+                SHARD_LIST: this.shardList,
+                TOTAL_SHARDS: this.totalShards,
+                CLUSTER_MANAGER: true,
+                CLUSTER: this.id,
+                CLUSTER_COUNT: this.manager.totalClusters,
+            },
+            this.manager.token !== null ? { DISCORD_TOKEN: this.manager.token } : {},
+        );
 
         this.ready = false;
 
@@ -129,9 +134,13 @@ export class Cluster extends EventEmitter {
                 this.restarts.reset = setInterval(() => {
                     this.restarts.current = 0;
                 }, this.manager.restarts.interval);
+                this.restarts.reset.unref();
             },
             cleanup: () => {
-                if (this.restarts.reset) clearInterval(this.restarts.reset);
+                if (this.restarts.reset) {
+                    clearInterval(this.restarts.reset);
+                    this.restarts.reset = undefined;
+                }
             },
             append: () => {
                 this.restarts.current++;
@@ -156,11 +165,16 @@ export class Cluster extends EventEmitter {
         });
         this.messageHandler = new ClusterHandler(this.manager, this, this.thread);
 
-        this.thread
-            .spawn()
-            .on('message', this._handleMessage.bind(this))
-            .on('exit', this._handleExit.bind(this))
-            .on('error', this._handleError.bind(this));
+        try {
+            this.thread
+                .spawn()
+                .on('message', this._handleMessage.bind(this))
+                .on('exit', this._handleExit.bind(this))
+                .on('error', this._handleError.bind(this));
+        } catch (err) {
+            this.thread = null;
+            throw err;
+        }
 
         /**
          * Emitted upon the creation of the cluster's child process/worker.
@@ -176,7 +190,9 @@ export class Cluster extends EventEmitter {
                 if (spawnTimeoutTimer) clearTimeout(spawnTimeoutTimer);
                 this.off('ready', onReady);
                 this.off('death', onDeath);
+                if (this._spawnCleanup === cleanup) this._spawnCleanup = undefined;
             };
+            this._spawnCleanup = cleanup;
 
             const onReady = () => {
                 this.manager.emit('clusterReady', this);
@@ -215,10 +231,18 @@ export class Cluster extends EventEmitter {
      * @param options.force Whether the Cluster should be force kill and be ever respawned...
      */
     public kill(options: ClusterKillOptions) {
-        this.thread?.kill();
+        this._spawnCleanup?.();
+        if (options?.force && this.thread instanceof Child) {
+            this.thread.process?.removeAllListeners();
+            this.thread.process?.kill('SIGKILL');
+        } else {
+            this.thread?.kill();
+        }
         if (this.thread) {
             this.thread = null;
         }
+        this.ready = false;
+        this.manager.promise.rejectAllForCluster(this.id, options?.reason || 'Cluster killed');
         this.manager.heartbeat?.clusters.get(this.id)?.stop();
         this.restarts.cleanup();
         this.manager._debug('[KILL] Cluster killed with reason: ' + (options?.reason || 'not given'), this.id);
@@ -248,8 +272,8 @@ export class Cluster extends EventEmitter {
      * @param  message Message to send to the cluster
      */
     public send(message: RawMessage) {
-        if (typeof message === 'object') this.thread?.send(new BaseMessage(message).toJSON());
-        else return this.thread?.send(message);
+        if (message !== null && typeof message === 'object') return this.thread?.send(new BaseMessage(message).toJSON());
+        return this.thread?.send(message);
     }
 
     /**
@@ -262,10 +286,21 @@ export class Cluster extends EventEmitter {
      *   .catch(console.error);
      * @see {@link IPCMessage#reply}
      */
-    public request(message: RawMessage) {
-        message._type = messageType.CUSTOM_REQUEST;
-        this.send(message);
-        return this.manager.promise.create(message, message.options);
+    public async request(message: RawMessage) {
+        if (!this.thread) return Promise.reject(new Error('CLUSTERING_NO_CHILD_EXISTS | ClusterId: ' + this.id));
+        const payload: RawMessage = { ...message, _type: messageType.CUSTOM_REQUEST };
+        const promise = this.manager.promise.create(payload, { ...message.options, clusterId: this.id });
+        try {
+            await Promise.resolve(this.send(payload));
+        } catch (err) {
+            const stored = payload.nonce ? this.manager.promise.nonce.get(payload.nonce) : undefined;
+            if (stored) {
+                if (stored.timeout) clearTimeout(stored.timeout);
+                this.manager.promise.nonce.delete(payload.nonce!);
+            }
+            throw err;
+        }
+        return await promise;
     }
     /**
      * Evaluates a script or function on the cluster, in the context of the {@link DjsDiscordClient}.
@@ -274,7 +309,7 @@ export class Cluster extends EventEmitter {
      * @param timeout
      * @returns Result of the script execution
      */
-    public async eval(script: string, context?: any, timeout: number = 30000) {
+    public async eval(script: string | ((...args: any[]) => any), context?: any, timeout: number = 30000) {
         // Stringify the script if it's a Function
         const _eval = typeof script === 'function' ? `(${script})(this, ${JSON.stringify(context)})` : script;
 
@@ -302,7 +337,7 @@ export class Cluster extends EventEmitter {
      */
     private _handleMessage(message: Serializable) {
         if (!message) return;
-        const emit = this.messageHandler.handleMessage(message);
+        const emit = typeof message === 'object' ? this.messageHandler?.handleMessage(message as RawMessage) : true;
         if (!emit) return;
 
         let emitMessage;
@@ -336,10 +371,11 @@ export class Cluster extends EventEmitter {
         this.manager.heartbeat?.clusters.get(this.id)?.stop();
         this.restarts.cleanup();
 
-        this.emit('death', this, this.thread?.process);
-
+        const deadProcess = this.thread?.process;
         this.ready = false;
         this.thread = null;
+
+        this.emit('death', this, deadProcess);
 
         // Abort auto-respawn if explicit respawn is in progress
         if (this.isRespawning) {
@@ -364,7 +400,7 @@ export class Cluster extends EventEmitter {
         }
 
         this.restarts.append();
-        this.spawn().catch(err => this.emit('error', err));
+        this.spawn(this.manager.spawnOptions?.timeout ?? -1).catch(err => this.manager.emit('error', err));
     }
 
     /**

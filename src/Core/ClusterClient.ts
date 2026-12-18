@@ -22,8 +22,9 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
     maintenance: string | undefined | Boolean;
     ready: boolean;
     process: ChildClient | WorkerClient | null;
-    messageHandler: any;
+    messageHandler: ClusterClientHandler<DiscordClient>;
     promise: PromiseHandler;
+    private _clusterReadyEmitted = false;
     constructor(client: DiscordClient) {
         super();
         /**
@@ -53,7 +54,7 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
          * If the Cluster is under maintenance
          */
         this.maintenance = this.info.MAINTENANCE;
-        if (this.maintenance === 'undefined') this.maintenance = false;
+        if (this.maintenance === 'undefined' || this.maintenance === 'false') this.maintenance = false;
         if (!this.maintenance) {
             // Wait 100ms so listener can be added
             setTimeout(() => this.triggerClusterReady(), 100);
@@ -135,7 +136,7 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
      * @fires Cluster#message
      */
     public send(message: Serializable) {
-        if (typeof message === 'object') message = new BaseMessage(message).toJSON();
+        if (message !== null && typeof message === 'object') message = new BaseMessage(message).toJSON();
         return this.process?.send(message);
     }
     /**
@@ -163,8 +164,7 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
     public evalOnManager<T>(fn: (manager: Manager) => T, options?: evalOptions): Promise<T>;
     public evalOnManager<T>(fn: (manager: Manager) => T, options?: evalOptions): Promise<any[]>;
     public async evalOnManager<T>(script: string | ((manager: Manager) => T), options?: evalOptions) {
-        const evalOptions = options || { _type: undefined };
-        evalOptions._type = messageType.CLIENT_MANAGER_EVAL_REQUEST;
+        const evalOptions = { ...options, _type: messageType.CLIENT_MANAGER_EVAL_REQUEST };
 
         return await this.broadcastEval(script as string, evalOptions);
     }
@@ -204,14 +204,14 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
                 'Script for BroadcastEvaling has not been provided or must be a valid String/Function!',
             );
 
-        const broadcastOptions = options || { context: undefined, _type: undefined, timeout: undefined };
+        const broadcastOptions = options ? { ...options } : { context: undefined, _type: undefined, timeout: undefined };
         script =
             typeof script === 'function' ? `(${script})(this, ${JSON.stringify(broadcastOptions.context)})` : script;
         const nonce = generateNonce();
         const message = {
             nonce,
             _eval: script,
-            options,
+            options: broadcastOptions,
             _type: broadcastOptions._type || messageType.CLIENT_BROADCAST_REQUEST,
         };
         await this.send(message);
@@ -226,11 +226,22 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
      *   .catch(console.error);
      * @see {@link IPCMessage#reply}
      */
-    public request(message: RawMessage) {
-        const rawMessage = message || { _type: undefined };
-        rawMessage._type = messageType.CUSTOM_REQUEST;
-        this.send(rawMessage);
-        return this.promise.create(rawMessage, {});
+    public async request(message: RawMessage) {
+        if (!this.process) return Promise.reject(new Error('CLUSTERING_NO_PROCESS_EXISTS'));
+        const rawMessage: RawMessage = { ...(message || {}), _type: messageType.CUSTOM_REQUEST };
+        if (!rawMessage.nonce) rawMessage.nonce = generateNonce();
+        const promise = this.promise.create(rawMessage, {});
+        try {
+            await Promise.resolve(this.send(rawMessage));
+        } catch (err) {
+            const stored = this.promise.nonce.get(rawMessage.nonce);
+            if (stored) {
+                if (stored.timeout) clearTimeout(stored.timeout);
+                this.promise.nonce.delete(rawMessage.nonce);
+            }
+            throw err;
+        }
+        return await promise;
     }
 
     /**
@@ -247,7 +258,7 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
      */
     private async _handleMessage(message: RawMessage) {
         if (!message) return;
-        const emit = await this.messageHandler.handleMessage(message);
+        const emit = typeof message === 'object' ? await this.messageHandler.handleMessage(message as any) : true;
         if (!emit) return;
         let emitMessage;
         if (typeof message === 'object') emitMessage = new IPCMessage(this, message);
@@ -279,9 +290,8 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
      */
     public _respond(type: string, message: Serializable) {
         this.send(message)?.catch(err => {
-            const error = { err, message: '' };
-
-            error.message = `Error when sending ${type} response to master process: ${err.message}`;
+            const error = new Error(`Error when sending ${type} response to master process: ${err?.message || err}`);
+            (error as any).cause = err;
             /**
              * Emitted when the client encounters an error.
              * @event Client#error
@@ -300,6 +310,8 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
     }
 
     public triggerClusterReady() {
+        if (this._clusterReadyEmitted) return false;
+        this._clusterReadyEmitted = true;
         this.emit('ready', this);
         return true;
     }
@@ -310,7 +322,7 @@ export class ClusterClient<DiscordClient = DjsDiscordClient> extends EventEmitte
      * @param all Whether to target it on all clusters or just the current one.
      * @returns The maintenance status of the cluster.
      */
-    public triggerMaintenance(maintenance: string, all = false) {
+    public triggerMaintenance(maintenance?: string, all = false) {
         let _type = messageType.CLIENT_MAINTENANCE;
         if (all) _type = messageType.CLIENT_MAINTENANCE_ALL;
         this.process?.send({ _type, maintenance });

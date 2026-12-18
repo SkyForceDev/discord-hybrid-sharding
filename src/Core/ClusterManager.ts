@@ -198,14 +198,18 @@ export class ClusterManager extends EventEmitter {
 
         this.clusters = new Map();
         this.shardClusterList = [];
-        process.env.SHARD_LIST = undefined;
-        process.env.TOTAL_SHARDS = this.totalShards as any;
-        process.env.CLUSTER = undefined;
-        process.env.CLUSTER_COUNT = this.totalClusters as any;
+        delete process.env.SHARD_LIST;
+        process.env.TOTAL_SHARDS = String(this.totalShards);
+        delete process.env.CLUSTER;
+        process.env.CLUSTER_COUNT = String(this.totalClusters);
         process.env.CLUSTER_MANAGER = 'true';
         process.env.CLUSTER_MANAGER_MODE = this.mode;
-        process.env.DISCORD_TOKEN = String(this.token);
-        process.env.MAINTENANCE = undefined;
+        if (this.token !== null) {
+            process.env.DISCORD_TOKEN = this.token;
+        } else {
+            delete process.env.DISCORD_TOKEN;
+        }
+        delete process.env.MAINTENANCE;
 
         if (options.queue?.auto) process.env.CLUSTER_QUEUE_MODE = 'auto';
         else process.env.CLUSTER_QUEUE_MODE = 'manual';
@@ -213,12 +217,12 @@ export class ClusterManager extends EventEmitter {
         this.clusterList = options.clusterList || [];
 
         this.spawnOptions = options.spawnOptions || {};
-        if (!this.spawnOptions.delay) this.spawnOptions.delay = 7000;
-        if (!this.spawnOptions.amount) this.spawnOptions.amount = this.totalShards;
-        if (!this.spawnOptions.timeout) this.spawnOptions.timeout = -1;
+        this.spawnOptions.delay ??= 7000;
+        this.spawnOptions.amount ??= this.totalShards;
+        this.spawnOptions.timeout ??= -1;
 
         if (!options.queue) options.queue = { auto: true };
-        if (!options.queue.timeout) options.queue.timeout = this.spawnOptions.delay;
+        options.queue.timeout ??= this.spawnOptions.delay;
         this.queue = new Queue(options.queue as Required<QueueOptions>);
 
         this._debug(`[START] Cluster Manager has been initialized`);
@@ -232,11 +236,10 @@ export class ClusterManager extends EventEmitter {
      * Spawns multiple internal shards.
      */
     public async spawn({
-            amount = this.spawnOptions.amount = this.totalShards,
-            delay = this.spawnOptions.delay = 7000,
-            timeout = this.spawnOptions.timeout = -1
-        } = this.spawnOptions
-    ) {
+        amount = this.spawnOptions.amount ?? this.totalShards,
+        delay = this.spawnOptions.delay ?? 7000,
+        timeout = this.spawnOptions.timeout ?? -1,
+    } = this.spawnOptions) {
         if (delay < 7000) {
             process.emitWarning(
                 `Spawn Delay (delay: ${delay}) is smaller than 7s, this can cause global rate limits on /gateway/bot`,
@@ -303,7 +306,7 @@ export class ClusterManager extends EventEmitter {
     ShardCount: ${amount}
     ShardList: ${this.shardClusterList.join(', ')}`);
         for (let i = 0; i < this.totalClusters; i++) {
-            const clusterId = this.clusterList[i] || i;
+            const clusterId = this.clusterList[i] ?? i;
             if (this.shardClusterList[i]) {
                 const length = this.shardClusterList[i]?.length as number;
                 const readyTimeout = timeout !== -1 ? timeout + delay * length : timeout;
@@ -330,7 +333,7 @@ export class ClusterManager extends EventEmitter {
      */
     public broadcast(message: BaseMessage) {
         const promises = [];
-        for (const cluster of Array.from(this.clusters.values())) promises.push(cluster.send(message));
+        for (const cluster of this.clusters.values()) promises.push(cluster.send(message));
         return Promise.all(promises);
     }
     /**
@@ -379,7 +382,7 @@ export class ClusterManager extends EventEmitter {
         script: string | ((client: DjsDiscordClient, context?: P) => Awaitable<T> | Promise<Serialized<T>>),
         evalOptions?: evalOptions | evalOptions<P>,
     ) {
-        const options = evalOptions ?? {};
+        const options = evalOptions ? { ...evalOptions } : {};
         if (!script || (typeof script !== 'string' && typeof script !== 'function'))
             return Promise.reject(new TypeError('ClUSTERING_INVALID_EVAL_BROADCAST'));
         script = typeof script === 'function' ? `(${script})(this, ${JSON.stringify(options.context)})` : script;
@@ -393,6 +396,9 @@ export class ClusterManager extends EventEmitter {
             }
         }
         if (options.guildId) {
+            if (typeof this.totalShards !== 'number' || this.totalShards <= 0) {
+                throw new RangeError('CLUSTERING_INVALID_TOTAL_SHARDS | Cannot compute shardIdForGuildId when totalShards <= 0');
+            }
             options.shard = shardIdForGuildId(options.guildId, this.totalShards);
         }
         if (options.shard !== undefined && options.shard !== null) {
@@ -403,9 +409,17 @@ export class ClusterManager extends EventEmitter {
                 // @todo Support Array of Shards
                 if (options.shard.length === 0) throw new RangeError('ARRAY_MUST_CONTAIN_ONE SHARD_ID');
             }
-            options.cluster = Array.from(this.clusters.values()).find(c =>
-                c.shardList.includes(options.shard as number),
-            )?.id;
+            let foundCluster: Cluster | undefined;
+            for (const c of this.clusters.values()) {
+                if (c.shardList.includes(options.shard as number)) {
+                    foundCluster = c;
+                    break;
+                }
+            }
+            if (!foundCluster) {
+                return Promise.reject(new Error('CLUSTERING_SHARD_NOT_FOUND | Shard: ' + options.shard));
+            }
+            options.cluster = foundCluster.id;
         }
         return this._performOnClusters('eval', [script], options.cluster, options.timeout);
     }
@@ -441,13 +455,12 @@ export class ClusterManager extends EventEmitter {
                         .get(cluster)
                         // @ts-expect-error
                         ?.[method](...args, undefined, timeout)
-                        .then((e: any) => [e])
                         .catch((error: any) => {
                             this._debug(
                                 `[PERFORM_ON_CLUSTERS] Cluster ${cluster} failed ${method}: ${error?.message || error}`,
                                 cluster,
                             );
-                            return [null];
+                            return null;
                         })
                 );
             }
@@ -456,8 +469,6 @@ export class ClusterManager extends EventEmitter {
         let clusters = Array.from(this.clusters.values());
         if (cluster) clusters = clusters.filter(c => cluster.includes(c.id));
         if (clusters.length === 0) return Promise.reject(new Error('CLUSTERING_NO_CLUSTERS_FOUND'));
-
-        /* if (this.clusters.size !== this.totalClusters && !cluster) return Promise.reject(new Error('CLUSTERING_IN_PROCESS')); */
 
         const results = await Promise.allSettled(
             // @ts-expect-error
@@ -482,19 +493,24 @@ export class ClusterManager extends EventEmitter {
      * @param options Options for respawning shards
      */
     public async respawnAll({
-        clusterDelay = (this.spawnOptions.delay = 5500),
-        respawnDelay = (this.spawnOptions.delay = 5500),
+        clusterDelay = this.spawnOptions.delay ?? 5500,
+        respawnDelay = this.spawnOptions.delay ?? 5500,
         timeout = -1,
     } = {}) {
         this.promise.rejectAll('All clusters are being respawned');
         let s = 0;
-        let i = 0;
         this._debug('Respawning all Clusters');
-        for (const cluster of Array.from(this.clusters.values())) {
-            const promises: any[] = [cluster.respawn({ delay: respawnDelay, timeout })];
-            const length = this.shardClusterList[i]?.length || this.totalShards / this.totalClusters;
+        for (const cluster of this.clusters.values()) {
+            const respawnPromise = cluster.respawn({ delay: respawnDelay, timeout }).catch(err => {
+                this._debug(
+                    `[RESPAWN_ALL] Cluster ${cluster.id} failed to respawn: ${err?.message || err}`,
+                    cluster.id,
+                );
+                this.emit('error', err);
+            });
+            const promises: Promise<any>[] = [respawnPromise];
+            const length = cluster.shardList.length || this.totalShards / this.totalClusters;
             if (++s < this.clusters.size && clusterDelay > 0) promises.push(delayFor(length * clusterDelay));
-            i++;
             await Promise.all(promises); // eslint-disable-line no-await-in-loop
         }
         return this.clusters;
@@ -523,15 +539,14 @@ export class ClusterManager extends EventEmitter {
      * @private
      */
     public evalOnCluster(script: string, options: evalOptions) {
-        return this.broadcastEval(script, options)?.then((r: any[]) => r[0]);
+        return this.broadcastEval(script, options)?.then((r: any) => (Array.isArray(r) ? r[0] : r));
     }
 
     /**
      * Adds a plugin to the cluster manager
      */
     public extend(...plugins: Plugin[]) {
-        if (!plugins) throw new Error('NO_PLUGINS_PROVIDED');
-        if (!Array.isArray(plugins)) plugins = [plugins];
+        if (!plugins.length) throw new Error('NO_PLUGINS_PROVIDED');
         for (const plugin of plugins) {
             if (!plugin) throw new Error('PLUGIN_NOT_PROVIDED');
             if (typeof plugin !== 'object') throw new Error('PLUGIN_NOT_A_OBJECT');
@@ -542,8 +557,10 @@ export class ClusterManager extends EventEmitter {
     /**
      * @param reason If maintenance should be enabled on all clusters with a given reason or disabled when nonce provided
      */
-    triggerMaintenance(reason: string) {
-        return Array.from(this.clusters.values()).forEach(cluster => cluster.triggerMaintenance(reason));
+    public triggerMaintenance(reason?: string) {
+        for (const cluster of this.clusters.values()) {
+            cluster.triggerMaintenance(reason);
+        }
     }
     /**
      * Logs out the Debug Messages
