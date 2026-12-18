@@ -53,19 +53,26 @@ export class ReClusterManager {
      * @param options.restartMode
      */
     public async start(options?: ReClusterOptions) {
+        if (this.onProgress) throw new Error('Zero Downtime Reclustering is already in progress');
+        if (!this.manager) throw new Error('Manager is missing on ReClusterManager');
+
+        const mergedOptions: ReClusterOptions = {
+            ...this.options,
+            ...options,
+        };
         const {
             delay,
             timeout,
             totalClusters,
             shardsPerClusters,
             shardClusterList,
-            shardList = this.manager?.shardList,
+            shardList = this.manager.shardList,
             restartMode = 'gracefulSwitch',
-        } = options || { restartMode: 'gracefulSwitch' };
-        let totalShards = options?.totalShards;
+        } = mergedOptions;
+        let totalShards = mergedOptions.totalShards;
 
-        if (this.onProgress) throw new Error('Zero Downtime Reclustering is already in progress');
-        if (!this.manager) throw new Error('Manager is missing on ReClusterManager');
+        this.onProgress = true;
+        try {
 
         process.emitWarning(
             'ReCluster rolling/graceful restarts cause simultaneous Discord Gateway sessions for identical shard IDs. ' +
@@ -77,20 +84,26 @@ export class ReClusterManager {
             },
         );
         this.manager._debug('[WARNING][ReClustering] Rolling/graceful restarts risk Discord Gateway session collisions and reconnect storms when using monolithic client gateway connections.');
-        if (totalShards) {
-            if (!this.manager?.token)
-                throw new Error('Token must be defined on manager, when totalShards is set on auto');
-            if (totalShards === 'auto' || totalShards === -1)
+        if (totalShards !== undefined) {
+            if (totalShards === 'auto' || totalShards === -1) {
+                if (!this.manager.token)
+                    throw new Error('Token must be defined on manager, when totalShards is set on auto');
                 totalShards = await fetchRecommendedShards(this.manager.token);
-            this.manager.totalShards = totalShards as number;
+            } else if (typeof totalShards !== 'number' || !Number.isInteger(totalShards) || totalShards < 1) {
+                throw new RangeError('totalShards must be "auto", -1, or a positive integer >= 1');
+            }
+            this.manager.totalShards = totalShards;
         }
-        if (totalClusters) this.manager.totalClusters = totalClusters;
-        if (shardsPerClusters) {
+        if (totalClusters !== undefined) this.manager.totalClusters = totalClusters;
+        if (shardsPerClusters !== undefined) {
             this.manager.shardsPerClusters = shardsPerClusters;
             this.manager.totalClusters = Math.ceil(this.manager.totalShards / this.manager.shardsPerClusters);
         }
+        if (this.manager.totalClusters <= 0 || !Number.isInteger(this.manager.totalClusters)) {
+            throw new RangeError('totalClusters must be a positive integer > 0 (did you call recluster.start() before manager.spawn()?)');
+        }
 
-        if (shardList) this.manager.shardList = shardList;
+        if (shardList && shardList.length > 0) this.manager.shardList = shardList;
         else this.manager.shardList = Array.from(Array(this.manager.totalShards).keys());
         if (shardClusterList) this.manager.shardClusterList = shardClusterList;
         else
@@ -113,7 +126,11 @@ export class ReClusterManager {
                 `└── Shard List: ${this.manager.shardList.join(', ')}`,
             ].join('\n'),
         );
-        return this._start({ restartMode, timeout, delay });
+        return await this._start({ restartMode, timeout, delay });
+        } finally {
+            this.onProgress = false;
+            delete process.env.MAINTENANCE;
+        }
     }
 
     /**
@@ -124,93 +141,97 @@ export class ReClusterManager {
      */
     public async _start({ restartMode = 'gracefulSwitch', timeout = 30000 * 6, delay = 7000 }) {
         if (!this.manager) throw new Error('Manager is missing on ReClusterManager');
+        this.onProgress = true;
         process.env.MAINTENANCE = 'recluster';
-        this.manager.triggerMaintenance('recluster');
-        this.manager._debug('[↻][ReClustering] Enabling Maintenance Mode on all clusters');
-
-        let switchClusterAfterReady = false;
-        // when no shard settings have been updated
-        switchClusterAfterReady = restartMode === 'rolling'; //gracefulSwitch, spawn all clusters and kill all old clusters, when new clusters are ready
-
         const newClusters: Map<number, Cluster> = new Map();
         const oldClusters: Map<number, Cluster> = new Map();
-        Array.from(this.manager.clusters.values()).forEach(cluster => {
-            oldClusters.set(cluster.id, cluster);
-        });
-        for (let i = 0; i < this.manager.totalClusters; i++) {
-            const length =
-                this.manager.shardClusterList[i]?.length || this.manager.totalShards / this.manager.totalClusters;
-            const clusterId = this.manager.clusterList[i] || i;
-            const readyTimeout = timeout !== -1 ? timeout + delay * length : timeout;
-            const spawnDelay = delay * length;
-            this.manager.queue.add({
-                run: (...a) => {
-                    if (!this.manager) throw new Error('Manager is missing on ReClusterManager');
-                    const cluster = this.manager.createCluster(
-                        clusterId,
-                        this.manager.shardClusterList[i] as number[],
-                        this.manager.totalShards,
-                        true,
-                    );
-                    newClusters.set(clusterId, cluster);
-                    this.manager._debug(`[↻][ReClustering][${clusterId}] Spawning... Cluster`);
-                    return cluster.spawn(...a).then(c => {
-                        if (!this.manager) throw new Error('Manager is missing on ReClusterManager');
-                        this.manager._debug(`[↻][ReClustering][${clusterId}] Cluster Ready`);
-                        if (switchClusterAfterReady) {
-                            const oldCluster = this.manager.clusters.get(clusterId);
-                            if (oldCluster) {
-                                oldCluster.kill({ force: true, reason: 'reclustering' });
-                                oldClusters.delete(clusterId);
-                            }
-                            this.manager.clusters.set(clusterId, cluster);
-                            cluster.triggerMaintenance(undefined);
-                            this.manager._debug(
-                                `[↻][ReClustering][${clusterId}] Switched OldCluster to NewCluster and exited Maintenance Mode`,
-                            );
-                        }
-                        return c;
-                    });
-                },
-                args: [readyTimeout],
-                timeout: spawnDelay,
-            });
-        }
-        await this.manager.queue.start();
-        if (oldClusters.size) {
-            this.manager._debug('[↻][ReClustering] Killing old clusters');
-            for (const [id, cluster] of Array.from(oldClusters)) {
-                cluster.kill({ force: true, reason: 'reclustering' });
-                this.manager._debug(`[↻][ReClustering][${id}] Killed OldCluster`);
-                this.manager.clusters.delete(id);
-            }
-            oldClusters.clear();
-        }
-        if (!switchClusterAfterReady) {
-            this.manager._debug(
-                '[↻][ReClustering] Starting exiting Maintenance Mode on all clusters and killing old clusters',
-            );
-            for (let i = 0; i < this.manager.totalClusters; i++) {
-                const clusterId = this.manager.clusterList[i] || i;
-                const cluster = newClusters.get(clusterId);
-                const oldCluster = this.manager.clusters.get(clusterId);
-                if (!cluster) continue;
-                if (oldCluster) {
-                    oldCluster.kill({ force: true, reason: 'reclustering' });
-                    oldClusters.delete(clusterId);
-                }
-                this.manager.clusters.set(clusterId, cluster);
-                cluster.triggerMaintenance();
-                this.manager._debug(
-                    `[↻][ReClustering][${clusterId}] Switched OldCluster to NewCluster and exited Maintenance Mode`,
-                );
-            }
-        }
+        try {
+            this.manager.triggerMaintenance('recluster');
+            this.manager._debug('[↻][ReClustering] Enabling Maintenance Mode on all clusters');
 
-        newClusters.clear();
-        this.onProgress = false;
-        process.env.MAINTENANCE = undefined;
-        this.manager._debug('[↻][ReClustering] Finished ReClustering');
-        return { success: true };
+            const switchClusterAfterReady = restartMode === 'rolling'; //gracefulSwitch, spawn all clusters and kill all old clusters, when new clusters are ready
+
+            Array.from(this.manager.clusters.values()).forEach(cluster => {
+                oldClusters.set(cluster.id, cluster);
+            });
+            for (let i = 0; i < this.manager.totalClusters; i++) {
+                const length =
+                    this.manager.shardClusterList[i]?.length || this.manager.totalShards / this.manager.totalClusters;
+                const clusterId = this.manager.clusterList[i] ?? i;
+                const readyTimeout = timeout !== -1 ? timeout + delay * length : timeout;
+                const spawnDelay = delay * length;
+                this.manager.queue.add({
+                    run: (...a) => {
+                        if (!this.manager) throw new Error('Manager is missing on ReClusterManager');
+                        const cluster = this.manager.createCluster(
+                            clusterId,
+                            this.manager.shardClusterList[i] as number[],
+                            this.manager.totalShards,
+                            true,
+                        );
+                        newClusters.set(clusterId, cluster);
+                        this.manager._debug(`[↻][ReClustering][${clusterId}] Spawning... Cluster`);
+                        return cluster.spawn(...a).then(c => {
+                            if (!this.manager) throw new Error('Manager is missing on ReClusterManager');
+                            this.manager._debug(`[↻][ReClustering][${clusterId}] Cluster Ready`);
+                            if (switchClusterAfterReady) {
+                                const oldCluster = this.manager.clusters.get(clusterId);
+                                if (oldCluster) {
+                                    oldCluster.kill({ force: true, reason: 'reclustering' });
+                                    oldClusters.delete(clusterId);
+                                }
+                                this.manager.clusters.set(clusterId, cluster);
+                                cluster.triggerMaintenance(undefined);
+                                this.manager._debug(
+                                    `[↻][ReClustering][${clusterId}] Switched OldCluster to NewCluster and exited Maintenance Mode`,
+                                );
+                            }
+                            return c;
+                        });
+                    },
+                    args: [readyTimeout],
+                    timeout: spawnDelay,
+                });
+            }
+            await this.manager.queue.start();
+            if (!switchClusterAfterReady) {
+                this.manager._debug(
+                    '[↻][ReClustering] Starting exiting Maintenance Mode on all clusters and killing old clusters',
+                );
+                for (let i = 0; i < this.manager.totalClusters; i++) {
+                    const clusterId = this.manager.clusterList[i] ?? i;
+                    const cluster = newClusters.get(clusterId);
+                    if (!cluster) continue;
+                    const oldCluster = oldClusters.get(clusterId);
+                    if (oldCluster) {
+                        oldCluster.kill({ force: true, reason: 'reclustering' });
+                        oldClusters.delete(clusterId);
+                    }
+                    this.manager.clusters.set(clusterId, cluster);
+                    cluster.triggerMaintenance();
+                    this.manager._debug(
+                        `[↻][ReClustering][${clusterId}] Switched OldCluster to NewCluster and exited Maintenance Mode`,
+                    );
+                }
+            }
+            if (oldClusters.size) {
+                this.manager._debug('[↻][ReClustering] Killing old clusters');
+                for (const [id, cluster] of Array.from(oldClusters)) {
+                    cluster.kill({ force: true, reason: 'reclustering' });
+                    this.manager._debug(`[↻][ReClustering][${id}] Killed OldCluster`);
+                    if (!newClusters.has(id)) {
+                        this.manager.clusters.delete(id);
+                    }
+                }
+                oldClusters.clear();
+            }
+
+            newClusters.clear();
+            this.manager._debug('[↻][ReClustering] Finished ReClustering');
+            return { success: true };
+        } finally {
+            this.onProgress = false;
+            delete process.env.MAINTENANCE;
+        }
     }
 }

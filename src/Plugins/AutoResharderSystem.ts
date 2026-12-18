@@ -1,5 +1,5 @@
 import {
-	arraysAreTheSame, ClusterClient, ClusterManager, DjsDiscordClient, fetchRecommendedShards,
+	arraysAreTheSame, Cluster, ClusterClient, ClusterManager, DjsDiscordClient, fetchRecommendedShards,
 	messageType
 } from "../";
 
@@ -76,11 +76,15 @@ export class AutoResharderClusterClient {
         sendDataIntervalMS: 60e3,
         debug: false,
         sendDataFunction: (cluster: ClusterClient<DjsDiscordClient>) => {
+            const guildCounts = new Map<number, number>();
+            for (const guild of cluster.client.guilds.cache.values()) {
+                guildCounts.set(guild.shardId, (guildCounts.get(guild.shardId) ?? 0) + 1);
+            }
             return {
                 clusterId: cluster.id,
                 shardData: cluster.info.SHARD_LIST.map(shardId => ({
                     shardId,
-                    guildCount: cluster.client.guilds.cache.filter((g:{ shardId: number }) => g.shardId === shardId).size,
+                    guildCount: guildCounts.get(shardId) ?? 0,
                 })),
             };
         },
@@ -150,6 +154,7 @@ export class AutoResharderClusterClient {
             this.interval = null;
         }
         if (this.started === false) throw new Error('Not running!');
+        this.started = false;
         return true;
     }
 
@@ -167,6 +172,7 @@ export class AutoResharderClusterClient {
             ...this.options,
             ...newOptions,
         };
+        this.validate();
 
         return this.initialize(executeSendData);
     }
@@ -183,12 +189,14 @@ export class AutoResharderClusterClient {
             clearInterval(this.interval);
             this.interval = null;
         }
+        this.started = false;
 
         // overide the options
         this.options = {
             ...this.options,
             ...newOptions,
         };
+        this.validate();
 
         return this.initialize(executeSendData);
     }
@@ -205,7 +213,12 @@ export class AutoResharderClusterClient {
             await this.sendData();
         }
 
-        this.interval = setInterval(() => this.sendData(), this.options.sendDataIntervalMS);
+        this.interval = setInterval(() => {
+            this.sendData().catch(err => {
+                if (this.options.debug) console.error(err);
+            });
+        }, this.options.sendDataIntervalMS);
+        this.started = true;
 
         return true;
     }
@@ -245,7 +258,7 @@ export class AutoResharderClusterClient {
 export class AutoResharderManager {
     public name: 'autoresharder';
     private manager?: ClusterManager;
-    private clustersListening = new Set<number>();
+    private clustersListening = new WeakSet<Cluster>();
     public clusterDatas: AutoResharderSendData[] = [];
     public options: AutoResharderManagerOptions = {
         ShardsPerCluster: 'useManagerOption',
@@ -307,7 +320,7 @@ export class AutoResharderManager {
     public async checkReCluster() {
         if (!this.manager) throw new Error('Manager is missing on AutoResharderManager');
         // check for cross-hosting max cluster amount
-        if (this.clusterDatas.length <= this.manager.clusterList.length) {
+        if (this.clusterDatas.length < this.manager.clusters.size) {
             if (this.options.debug === true)
                 console.debug('MANAGER-AUTORESHARDER :: Not all cluster data(s) reached yet');
             return;
@@ -315,24 +328,13 @@ export class AutoResharderManager {
 
         if (this.isReClustering === true) {
             if (this.options.debug === true) console.debug('MANAGER-AUTORESHARDER :: Already re-sharding');
+            return;
         }
 
         if (!arraysAreTheSame(Array.from(Array(this.manager.totalShards).keys()), this.manager.shardList)) {
-            // TODO make it work for discord-cross-hosting too
-            /*
-            to make it work following things must happen:
-             - Calculating totalShards stays the same
-             - Option 1 without a bridgeManager
-             - AutoReshardingManager must retrieve the amount of machines from the bridge and their configuration
-             - AutoReshardingManager must then calculate the shardList for every machine based on that
-             - AutoReshardingManager must then broadcast to both bridge, machinemanager and clusters to make them work.
-             - Option 2 implement a manager just for the bridge
-            */
             throw new RangeError(
                 "It seems that you are using 'discord-cross-hosting' or a custom shardList specification. With either of those you can't run this plugin (yet)",
             );
-            // it must also set the new shardList, totalShards etc. variables on the machine
-            // to do that there must be access to the bridge
         }
 
         const reachedCluster = this.clusterDatas.find(v =>
@@ -343,60 +345,65 @@ export class AutoResharderManager {
                 throw new RangeError('ClusterManager must be extended with the ReCluster Plugin!');
             this.isReClustering = true;
 
-            /**
-             * The newshards needed amount, calculates based on what you provide for MinGuildsPerShard and MaxGuildsPerShard
-             * If 1 shard of all clusters >= MaxGuildsPerShard -> RESHARD!
-             * It trys to make so many shards, that on avg. every shard has MinGuildsPerShard aka: totalGuilds / MinGuildsPerShard should be equal to the amount of new shards
-             * However the math isn't possible for every situation like that
-             * That's why it's done differently:
-             * It sums up all guilds from the clusterData, devides it with the minguildscount and ceils it to the next round numebr
-             *
-             * But then due to possible data problems, it also checks wether the shard amount is bigger than the current, if not the current get's raised by 20% and ceiled to the next rounded number to increase it nonetheless
-             */
-            const newShardsCount =
-                this.options.MinGuildsPerShard === 'auto'
-                    ? await fetchRecommendedShards(this.manager.token as string)
-                    : Math.ceil(
-                          this.clusterDatas
-                              .flatMap(v => v?.shardData)
-                              .filter(d => d !== undefined)
-                              .reduce((a, b) => (!isNaN(b?.guildCount) ? b?.guildCount : 0) + (a || 0), 0) /
-                              this.options.MinGuildsPerShard,
-                      );
-            const realShardCount =
-                newShardsCount > this.manager.totalShards ? newShardsCount : Math.ceil(this.manager.totalShards * 1.2);
-            if (this.options.debug)
-                console.debug(
-                    `MANAGER-AUTORESHARDER :: Reclustering from [${
-                        this.manager.totalShards
-                    } Shards] to [${realShardCount} Shards], becaused Cluster #${reachedCluster.clusterId} reached ${
-                        reachedCluster.shardData.sort((a, b) => b.guildCount - a.guildCount)[0]?.guildCount
-                    } Guilds on 1 Shard: ${reachedCluster.shardData
-                        .sort((a, b) => b.guildCount - a.guildCount)
-                        .map(x => `[Shard #${x.shardId} - ${x.guildCount} Guilds]`)
-                        .join(' - ')}`,
-                );
+            try {
+                /**
+                 * The newshards needed amount, calculates based on what you provide for MinGuildsPerShard and MaxGuildsPerShard
+                 * If 1 shard of all clusters >= MaxGuildsPerShard -> RESHARD!
+                 * It trys to make so many shards, that on avg. every shard has MinGuildsPerShard aka: totalGuilds / MinGuildsPerShard should be equal to the amount of new shards
+                 * However the math isn't possible for every situation like that
+                 * That's why it's done differently:
+                 * It sums up all guilds from the clusterData, devides it with the minguildscount and ceils it to the next round numebr
+                 *
+                 * But then due to possible data problems, it also checks wether the shard amount is bigger than the current, if not the current get's raised by 20% and ceiled to the next rounded number to increase it nonetheless
+                 */
+                const newShardsCount =
+                    this.options.MinGuildsPerShard === 'auto'
+                        ? await fetchRecommendedShards(this.manager.token as string)
+                        : Math.ceil(
+                              this.clusterDatas
+                                  .flatMap(v => v?.shardData)
+                                  .filter(d => d !== undefined)
+                                  .reduce((a, b) => (!isNaN(b?.guildCount) ? b?.guildCount : 0) + (a || 0), 0) /
+                                  this.options.MinGuildsPerShard,
+                          );
+                const realShardCount =
+                    newShardsCount > this.manager.totalShards ? newShardsCount : Math.ceil(this.manager.totalShards * 1.2);
+                if (this.options.debug) {
+                    const sortedShards = [...reachedCluster.shardData].sort((a, b) => b.guildCount - a.guildCount);
+                    console.debug(
+                        `MANAGER-AUTORESHARDER :: Reclustering from [${
+                            this.manager.totalShards
+                        } Shards] to [${realShardCount} Shards], becaused Cluster #${reachedCluster.clusterId} reached ${
+                            sortedShards[0]?.guildCount
+                        } Guilds on 1 Shard: ${sortedShards
+                            .map(x => `[Shard #${x.shardId} - ${x.guildCount} Guilds]`)
+                            .join(' - ')}`,
+                    );
+                }
 
-            const finalShardsPerCluster =
-                this.options.ShardsPerCluster === 'useManagerOption'
-                    ? this.manager.shardsPerClusters ||
-                      Math.ceil(this.manager.shardList.length / this.manager.totalClusters)
-                    : this.options.ShardsPerCluster;
+                const finalShardsPerCluster =
+                    this.options.ShardsPerCluster === 'useManagerOption'
+                        ? this.manager.shardsPerClusters ||
+                          Math.ceil(this.manager.shardList.length / this.manager.totalClusters)
+                        : this.options.ShardsPerCluster;
 
-            const data = await this.manager.recluster.start({
-                ...this.options.restartOptions,
-                shardsPerClusters: finalShardsPerCluster,
-                totalShards: realShardCount,
-                totalClusters: Math.ceil(realShardCount / finalShardsPerCluster),
-                shardList: Array.from(Array(realShardCount).keys()),
-            });
+                const data = await this.manager.recluster.start({
+                    ...this.options.restartOptions,
+                    shardsPerClusters: finalShardsPerCluster,
+                    totalShards: realShardCount,
+                    totalClusters: Math.ceil(realShardCount / finalShardsPerCluster),
+                    shardList: Array.from(Array(realShardCount).keys()),
+                });
 
-            this.isReClustering = false;
-            if (this.options.debug === true)
-                console.debug(
-                    `MANAGER-AUTORESHARDER :: Finished Autoresharding with following data from Manager.Reclustering:`,
-                    data,
-                );
+                this.clusterDatas = [];
+                if (this.options.debug === true)
+                    console.debug(
+                        `MANAGER-AUTORESHARDER :: Finished Autoresharding with following data from Manager.Reclustering:`,
+                        data,
+                    );
+            } finally {
+                this.isReClustering = false;
+            }
         }
     }
     public getData(clusterData: AutoResharderSendData) {
@@ -409,17 +416,17 @@ export class AutoResharderManager {
                 `MANAGER-AUTORESHARDER :: Reached sendData of Cluster #${clusterData.clusterId} for:`,
                 clusterData,
             );
-        this.checkReCluster();
+        this.checkReCluster().catch(err => this.manager?.emit('error', err));
         return;
     }
     private initialize() {
         if (!this.manager) throw new Error('Manager is missing on AutoResharderManager');
         try {
             this.manager.on('clusterCreate', cluster => {
-                if (this.clustersListening.has(cluster.id)) {
+                if (this.clustersListening.has(cluster)) {
                     return;
                 }
-                this.clustersListening.add(cluster.id);
+                this.clustersListening.add(cluster);
                 cluster.on('message', message => {
                     if (typeof message !== 'object' || !message) return;
 
@@ -450,7 +457,7 @@ export class AutoResharderManager {
             this.options.MaxGuildsPerShard > 2500
         )
             throw new SyntaxError(
-                'AutoResharderManagerOptions.MinGuildsPerShard must be higher (if not auto) than AutoResharderManagerOptions.MaxGuildsPerShard and lower than 2500',
+                'AutoResharderManagerOptions.MaxGuildsPerShard must be higher than AutoResharderManagerOptions.MinGuildsPerShard and <= 2500',
             );
         if (typeof this.manager.recluster === 'undefined')
             throw new RangeError('ClusterManager must be extended with the ReCluster Plugin!');
