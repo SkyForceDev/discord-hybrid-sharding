@@ -1,6 +1,6 @@
 {
     "name": "@skyforce/discord-hybrid-sharding",
-    "version": "3.1.0",
+    "version": "3.1.1",
     "description": "Maintained and hardened fork of discord-hybrid-sharding: combines cluster manager & internal sharding with distributed resilience, BigInt IPC, and Node 20/22+ optimizations.",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",

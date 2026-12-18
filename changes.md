@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased (Post-3.1.0 Hardening & Bug Fixes)
+## v3.1.1 (2026-12-18) — Hardening, Bug Fixes & OIDC Release Pipeline
 
 ### Structures & Utilities
 - **Child / Worker (`src/Structures/Child.ts`, `src/Structures/Worker.ts`)**: Merged `clusterData` with `env` instead of overwriting; fixed TDZ on `canSend` and disconnected-channel hangs in `send()`; preserved falsy numeric/boolean options (`uid: 0`, `timeout: 0`, etc.); removed dead `respawn`/`getData` and unused backpressure branches.
