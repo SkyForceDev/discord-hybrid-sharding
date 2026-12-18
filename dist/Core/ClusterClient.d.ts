@@ -2,6 +2,7 @@ import { Serializable } from "child_process";
 import EventEmitter from "events";
 import { ClusterManager as Manager } from "../Core/ClusterManager";
 import { ChildClient } from "../Structures/Child";
+import { ClusterClientHandler } from "../Structures/IPCHandler";
 import { RawMessage } from "../Structures/IPCMessage";
 import { PromiseHandler } from "../Structures/PromiseHandler";
 import { WorkerClient } from "../Structures/Worker";
@@ -16,8 +17,9 @@ export declare class ClusterClient<DiscordClient = DjsDiscordClient> extends Eve
     maintenance: string | undefined | Boolean;
     ready: boolean;
     process: ChildClient | WorkerClient | null;
-    messageHandler: any;
+    messageHandler: ClusterClientHandler<DiscordClient>;
     promise: PromiseHandler;
+    private _clusterReadyEmitted;
     constructor(client: DiscordClient);
     /**
      * cluster's id
@@ -122,7 +124,7 @@ export declare class ClusterClient<DiscordClient = DjsDiscordClient> extends Eve
      * @param all Whether to target it on all clusters or just the current one.
      * @returns The maintenance status of the cluster.
      */
-    triggerMaintenance(maintenance: string, all?: boolean): string;
+    triggerMaintenance(maintenance?: string, all?: boolean): string | undefined;
     /**
      * Manually spawn the next cluster, when queue mode is on 'manual'
      */

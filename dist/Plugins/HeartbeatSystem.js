@@ -8,13 +8,11 @@ class HeartbeatManager {
     manager;
     name;
     constructor(options) {
-        if (!options)
-            options = {};
-        this.options = options;
-        if (!this.options.interval)
-            this.options.interval = 20000;
-        if (!this.options.maxMissedHeartbeats)
-            this.options.maxMissedHeartbeats = 5;
+        this.options = {
+            ...options,
+            interval: options?.interval ?? 20000,
+            maxMissedHeartbeats: options?.maxMissedHeartbeats ?? 5,
+        };
         this.clusters = new Map();
         this.manager = null;
         this.name = 'heartbeat';
@@ -35,9 +33,11 @@ class HeartbeatManager {
         if (!this.clusters.has(cluster.id))
             return;
         this.clusters.get(cluster.id)?.stop();
+        this.clusters.delete(cluster.id);
         this.manager?._debug(`[Heartbeat_MISSING] ${reason}`, cluster.id);
         if (cluster.restarts.current < cluster.restarts.max) {
-            cluster.respawn(this.manager?.spawnOptions);
+            cluster.restarts.append();
+            cluster.respawn(this.manager?.spawnOptions).catch(err => this.manager?.emit('error', err));
             this.manager?._debug('[Heartbeat_MISSING] Attempted Respawn', cluster.id);
         }
         else {
@@ -69,21 +69,25 @@ class Heartbeat {
         return this.heartbeats.delete(date);
     }
     start() {
-        return (this.interval = setInterval(() => {
+        if (this.interval)
+            clearInterval(this.interval);
+        this.interval = setInterval(() => {
             const start = Date.now();
             this.heartbeats.set(start, true);
             this.instance.send({ _type: shared_1.messageType.HEARTBEAT, date: start })?.catch(() => null);
             if (this.heartbeats.size > this.options.maxMissedHeartbeats) {
                 this.manager.stop(this.instance, `Missed ${this.heartbeats.size} Heartbeat Acks | Attempting Respawn`);
             }
-        }, this.options.interval));
+        }, this.options.interval);
+        this.interval.unref();
+        return this.interval;
     }
     stop() {
         this.heartbeats.clear();
-        clearInterval(this.interval);
-    }
-    resume() {
-        this.start();
+        if (this.interval) {
+            clearInterval(this.interval);
+            this.interval = undefined;
+        }
     }
 }
 exports.Heartbeat = Heartbeat;

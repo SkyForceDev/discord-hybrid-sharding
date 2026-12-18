@@ -37,10 +37,6 @@ class Worker {
     spawn() {
         return (this.process = new worker_threads_1.Worker(this.file, this.workerOptions));
     }
-    respawn() {
-        this.kill();
-        return this.spawn();
-    }
     kill() {
         this.process?.removeAllListeners();
         return this.process?.terminate();
@@ -50,13 +46,8 @@ class Worker {
             if (!this.process)
                 return reject(new Error('Worker process does not exist'));
             try {
-                const canSend = this.process.postMessage(message);
-                if (canSend === false) {
-                    this.process.once('drain', () => resolve(this));
-                }
-                else {
-                    resolve(this);
-                }
+                this.process.postMessage(message);
+                resolve(this);
             }
             catch (err) {
                 reject(err);
@@ -75,21 +66,13 @@ class WorkerClient {
             if (!this.ipc)
                 return reject(new Error('Parent port is not available'));
             try {
-                const canSend = this.ipc.postMessage(message);
-                if (canSend === false) {
-                    this.ipc.once('drain', () => resolve());
-                }
-                else {
-                    resolve();
-                }
+                this.ipc.postMessage(message);
+                resolve();
             }
             catch (err) {
                 reject(err);
             }
         });
-    }
-    getData() {
-        return worker_threads_1.workerData;
     }
 }
 exports.WorkerClient = WorkerClient;

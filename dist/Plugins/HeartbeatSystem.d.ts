@@ -21,12 +21,11 @@ export declare class Heartbeat {
     manager: HeartbeatManager;
     options: Required<keepAliveOptions>;
     interval?: NodeJS.Timeout;
-    heartbeats: Map<number, Boolean>;
+    heartbeats: Map<number, boolean>;
     instance: Cluster;
     constructor(manager: HeartbeatManager, instance: Cluster, options: Required<keepAliveOptions>);
     ack(date: number): boolean;
     start(): NodeJS.Timeout;
     stop(): void;
-    resume(): void;
 }
 //# sourceMappingURL=HeartbeatSystem.d.ts.map

@@ -27,35 +27,47 @@ class ClusterHandler {
             this.cluster.manager
                 .broadcastEval(message._eval, message.options)
                 ?.then(results => {
-                return this.ipc.send({
+                return this.ipc
+                    .send({
                     nonce: message.nonce,
                     _type: shared_1.messageType.CLIENT_BROADCAST_RESPONSE,
                     _result: results,
-                });
+                })
+                    .catch(() => null);
             })
                 .catch(err => {
-                return this.ipc.send({
+                return this.ipc
+                    .send({
                     nonce: message.nonce,
                     _type: shared_1.messageType.CLIENT_BROADCAST_RESPONSE,
                     _error: (0, Util_1.makePlainError)(err),
-                });
+                })
+                    .catch(() => null);
             });
             return;
         }
         if (message._type === shared_1.messageType.CLIENT_MANAGER_EVAL_REQUEST) {
-            this.cluster.manager.evalOnManager(message._eval).then(result => {
-                if (result._error)
-                    this.ipc.send({
+            this.cluster.manager
+                .evalOnManager(message._eval)
+                .then(result => {
+                if (result._error) {
+                    return this.ipc
+                        .send({
                         nonce: message.nonce,
                         _type: shared_1.messageType.CLIENT_MANAGER_EVAL_RESPONSE,
                         _error: (0, Util_1.makePlainError)(result._error),
-                    });
-                return this.ipc.send({
+                    })
+                        .catch(() => null);
+                }
+                return this.ipc
+                    .send({
                     nonce: message.nonce,
                     _type: shared_1.messageType.CLIENT_MANAGER_EVAL_RESPONSE,
                     _result: result._result,
-                });
-            });
+                })
+                    .catch(() => null);
+            })
+                .catch(() => null);
             return;
         }
         if (message._type === shared_1.messageType.CLIENT_EVAL_RESPONSE) {
@@ -136,7 +148,7 @@ class ClusterClientHandler {
             return null;
         }
         if (message._type === shared_1.messageType.HEARTBEAT) {
-            this.client.send({ _type: shared_1.messageType.HEARTBEAT_ACK, date: message.date });
+            this.client.send({ _type: shared_1.messageType.HEARTBEAT_ACK, date: message.date })?.catch(() => null);
             return null;
         }
         if (message._type === shared_1.messageType.CLIENT_MAINTENANCE_DISABLE) {

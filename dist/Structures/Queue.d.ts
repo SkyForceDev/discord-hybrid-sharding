@@ -9,11 +9,14 @@ export declare class Queue {
     queue: QueueItem[];
     options: Required<QueueOptions>;
     paused: boolean;
+    private _emptyResolvers;
+    private _resumeResolvers;
     constructor(options: Required<QueueOptions>);
+    private flushEmptyResolvers;
     /**
      * Starts the queue and run's the item functions
      */
-    start(): Promise<unknown>;
+    start(): Promise<string | this>;
     /**
      * Goes to the next item in the queue
      */

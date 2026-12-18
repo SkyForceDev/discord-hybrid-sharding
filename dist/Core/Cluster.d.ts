@@ -1,5 +1,6 @@
 import EventEmitter from "events";
 import { Child } from "../Structures/Child.js";
+import { ClusterHandler } from "../Structures/IPCHandler.js";
 import { RawMessage } from "../Structures/IPCMessage.js";
 import { Worker } from "../Structures/Worker.js";
 import { ClusterEvents, ClusterKillOptions } from "../types/shared";
@@ -45,7 +46,7 @@ export declare class Cluster extends EventEmitter {
         CLUSTER_MANAGER: boolean;
         CLUSTER: number;
         CLUSTER_COUNT: number;
-        DISCORD_TOKEN: string;
+        DISCORD_TOKEN?: string;
     };
     /**
      * Process of the cluster (if {@link ClusterManager#mode} is `process`)
@@ -60,12 +61,13 @@ export declare class Cluster extends EventEmitter {
         cleanup: () => void;
         append: () => void;
     };
-    messageHandler: any;
+    messageHandler?: ClusterHandler;
     /**
      * Whether the cluster's {@link DjsDiscordClient} is ready
      */
     ready: boolean;
     private isRespawning;
+    private _spawnCleanup?;
     /**
      * @param manager Manager that is creating this cluster
      * @param id ID of this cluster
@@ -114,7 +116,7 @@ export declare class Cluster extends EventEmitter {
      * @param timeout
      * @returns Result of the script execution
      */
-    eval(script: string, context?: any, timeout?: number): Promise<unknown>;
+    eval(script: string | ((...args: any[]) => any), context?: any, timeout?: number): Promise<unknown>;
     /**
      * @param reason If maintenance should be enabled with a given reason or disabled when nonce provided
      */

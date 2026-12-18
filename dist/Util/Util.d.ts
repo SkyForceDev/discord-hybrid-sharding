@@ -1,8 +1,8 @@
-export declare function generateNonce(): string;
-export declare function chunkArray(array: any[], chunkSize: number): any[][];
+export declare function generateNonce(): `${string}-${string}-${string}-${string}-${string}`;
+export declare function chunkArray<T>(array: T[], chunkSize: number): T[][];
 export declare function arraysAreTheSame(firstArray: any[], secondArray: any[]): boolean;
-export declare function delayFor(ms: number): Promise<unknown> | undefined;
-export declare function makePlainError(err: Error): {
+export declare function delayFor(ms: number): Promise<void>;
+export declare function makePlainError(err: unknown): {
     name: string;
     message: string;
     stack: string | undefined;

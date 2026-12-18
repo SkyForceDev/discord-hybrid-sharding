@@ -11,11 +11,15 @@ class BaseMessage {
          * Creates a Message ID for identifying it for further Usage such as on replies
          */
         this.nonce = message.nonce || (0, Util_1.generateNonce)();
-        message.nonce = this.nonce;
+        const raw = {
+            ...message,
+            nonce: this.nonce,
+            _type: message._type ?? shared_1.messageType.CUSTOM_MESSAGE,
+        };
         /**
          * Destructs the Message Object and initializes it on the Constructor
          */
-        this._raw = this.destructMessage(message);
+        this._raw = this.destructMessage(raw);
     }
     /**
      * Destructs the Message Object and initializes it on the Constructor
@@ -24,9 +28,8 @@ class BaseMessage {
         for (const [key, value] of Object.entries(message)) {
             this[key] = value;
         }
-        if (message.nonce)
-            this.nonce = message.nonce;
-        this._type = message._type || shared_1.messageType.CUSTOM_MESSAGE;
+        this.nonce = message.nonce;
+        this._type = message._type ?? shared_1.messageType.CUSTOM_MESSAGE;
         return message;
     }
     toJSON() {
@@ -46,13 +49,13 @@ class IPCMessage extends BaseMessage {
         /**
          * The Base Message, which is saved on the raw field.
          */
-        this.raw = new BaseMessage(message).toJSON();
+        this.raw = this.toJSON();
     }
     /**
      * Sends a message to the cluster's process/worker or to the ParentCluster.
      */
     async send(message) {
-        if (typeof message !== 'object')
+        if (!message || typeof message !== 'object')
             throw new TypeError('The Message has to be a object');
         const baseMessage = new BaseMessage({ ...message, _type: shared_1.messageType.CUSTOM_MESSAGE });
         return this.instance.send(baseMessage.toJSON());
@@ -61,19 +64,18 @@ class IPCMessage extends BaseMessage {
      * Sends a Request to the cluster's process/worker or to the ParentCluster.
      */
     async request(message) {
-        if (typeof message !== 'object')
+        if (!message || typeof message !== 'object')
             throw new TypeError('The Message has to be a object');
-        const baseMessage = new BaseMessage({ ...message, _type: shared_1.messageType.CUSTOM_REQUEST, nonce: this.nonce });
+        const baseMessage = new BaseMessage({ ...message, _type: shared_1.messageType.CUSTOM_REQUEST, nonce: (0, Util_1.generateNonce)() });
         return this.instance.request(baseMessage.toJSON());
     }
     /**
      * Sends a Reply to Message from the cluster's process/worker or the ParentCluster.
      */
     async reply(message) {
-        if (typeof message !== 'object')
+        if (!message || typeof message !== 'object')
             throw new TypeError('The Message has to be a object');
         const baseMessage = new BaseMessage({
-            ...message,
             _type: shared_1.messageType.CUSTOM_REPLY,
             nonce: this.nonce,
             _result: message,

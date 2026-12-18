@@ -9,7 +9,6 @@ export declare class Worker {
     workerOptions: WorkerOptions;
     constructor(file: string, options: WorkerThreadOptions);
     spawn(): Worker_Thread;
-    respawn(): Worker_Thread;
     kill(): Promise<number> | undefined;
     send(message: Serializable): Promise<unknown>;
 }
@@ -17,6 +16,5 @@ export declare class WorkerClient {
     ipc: typeof parentPort;
     constructor();
     send(message: Serializable): Promise<void>;
-    getData(): any;
 }
 //# sourceMappingURL=Worker.d.ts.map

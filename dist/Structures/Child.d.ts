@@ -10,14 +10,12 @@ export declare class Child {
     args?: string[];
     constructor(file: string, options: ChildProcessOptions);
     spawn(): ChildProcess;
-    respawn(): ChildProcess;
     kill(): boolean | undefined;
-    send(message: Serializable): Promise<unknown>;
+    send(message: Serializable): Promise<this>;
 }
 export declare class ChildClient {
     ipc: NodeJS.Process;
     constructor();
     send(message: Serializable): Promise<void>;
-    getData(): NodeJS.ProcessEnv;
 }
 //# sourceMappingURL=Child.d.ts.map

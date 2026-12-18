@@ -24,6 +24,7 @@ class ClusterClient extends events_1.default {
     process;
     messageHandler;
     promise;
+    _clusterReadyEmitted = false;
     constructor(client) {
         super();
         /**
@@ -49,7 +50,7 @@ class ClusterClient extends events_1.default {
          * If the Cluster is under maintenance
          */
         this.maintenance = this.info.MAINTENANCE;
-        if (this.maintenance === 'undefined')
+        if (this.maintenance === 'undefined' || this.maintenance === 'false')
             this.maintenance = false;
         if (!this.maintenance) {
             // Wait 100ms so listener can be added
@@ -121,7 +122,7 @@ class ClusterClient extends events_1.default {
      * @fires Cluster#message
      */
     send(message) {
-        if (typeof message === 'object')
+        if (message !== null && typeof message === 'object')
             message = new IPCMessage_1.BaseMessage(message).toJSON();
         return this.process?.send(message);
     }
@@ -137,21 +138,20 @@ class ClusterClient extends events_1.default {
         return this.broadcastEval(`this.${prop}`, { cluster });
     }
     async evalOnManager(script, options) {
-        const evalOptions = options || { _type: undefined };
-        evalOptions._type = shared_1.messageType.CLIENT_MANAGER_EVAL_REQUEST;
+        const evalOptions = { ...options, _type: shared_1.messageType.CLIENT_MANAGER_EVAL_REQUEST };
         return await this.broadcastEval(script, evalOptions);
     }
     async broadcastEval(script, options) {
         if (!script || (typeof script !== 'string' && typeof script !== 'function'))
             throw new TypeError('Script for BroadcastEvaling has not been provided or must be a valid String/Function!');
-        const broadcastOptions = options || { context: undefined, _type: undefined, timeout: undefined };
+        const broadcastOptions = options ? { ...options } : { context: undefined, _type: undefined, timeout: undefined };
         script =
             typeof script === 'function' ? `(${script})(this, ${JSON.stringify(broadcastOptions.context)})` : script;
         const nonce = (0, Util_1.generateNonce)();
         const message = {
             nonce,
             _eval: script,
-            options,
+            options: broadcastOptions,
             _type: broadcastOptions._type || shared_1.messageType.CLIENT_BROADCAST_REQUEST,
         };
         await this.send(message);
@@ -165,11 +165,26 @@ class ClusterClient extends events_1.default {
      *   .catch(console.error);
      * @see {@link IPCMessage#reply}
      */
-    request(message) {
-        const rawMessage = message || { _type: undefined };
-        rawMessage._type = shared_1.messageType.CUSTOM_REQUEST;
-        this.send(rawMessage);
-        return this.promise.create(rawMessage, {});
+    async request(message) {
+        if (!this.process)
+            return Promise.reject(new Error('CLUSTERING_NO_PROCESS_EXISTS'));
+        const rawMessage = { ...(message || {}), _type: shared_1.messageType.CUSTOM_REQUEST };
+        if (!rawMessage.nonce)
+            rawMessage.nonce = (0, Util_1.generateNonce)();
+        const promise = this.promise.create(rawMessage, {});
+        try {
+            await Promise.resolve(this.send(rawMessage));
+        }
+        catch (err) {
+            const stored = this.promise.nonce.get(rawMessage.nonce);
+            if (stored) {
+                if (stored.timeout)
+                    clearTimeout(stored.timeout);
+                this.promise.nonce.delete(rawMessage.nonce);
+            }
+            throw err;
+        }
+        return await promise;
     }
     /**
      * Requests a respawn of all clusters.
@@ -185,7 +200,7 @@ class ClusterClient extends events_1.default {
     async _handleMessage(message) {
         if (!message)
             return;
-        const emit = await this.messageHandler.handleMessage(message);
+        const emit = typeof message === 'object' ? await this.messageHandler.handleMessage(message) : true;
         if (!emit)
             return;
         let emitMessage;
@@ -218,8 +233,8 @@ class ClusterClient extends events_1.default {
      */
     _respond(type, message) {
         this.send(message)?.catch(err => {
-            const error = { err, message: '' };
-            error.message = `Error when sending ${type} response to master process: ${err.message}`;
+            const error = new Error(`Error when sending ${type} response to master process: ${err?.message || err}`);
+            error.cause = err;
             /**
              * Emitted when the client encounters an error.
              * @event Client#error
@@ -236,6 +251,9 @@ class ClusterClient extends events_1.default {
         return this.ready;
     }
     triggerClusterReady() {
+        if (this._clusterReadyEmitted)
+            return false;
+        this._clusterReadyEmitted = true;
         this.emit('ready', this);
         return true;
     }
