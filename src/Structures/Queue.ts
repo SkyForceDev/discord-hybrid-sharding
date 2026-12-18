@@ -12,10 +12,19 @@ export class Queue {
     queue: QueueItem[];
     options: Required<QueueOptions>;
     paused: boolean;
+    private _emptyResolvers: Array<(value: string) => void>;
+    private _resumeResolvers: Array<() => void>;
     constructor(options: Required<QueueOptions>) {
         this.options = options;
         this.queue = [];
         this.paused = false;
+        this._emptyResolvers = [];
+        this._resumeResolvers = [];
+    }
+
+    private flushEmptyResolvers() {
+        const resolvers = this._emptyResolvers.splice(0);
+        for (const resolve of resolvers) resolve('Queue finished');
     }
 
     /**
@@ -23,22 +32,26 @@ export class Queue {
      */
     public async start() {
         if (!this.options.auto) {
-            return new Promise(resolve => {
-                const interval = setInterval(() => {
-                    if (this.queue.length === 0) {
-                        clearInterval(interval);
-                        resolve('Queue finished');
-                    }
-                }, 200);
+            if (this.queue.length === 0) return 'Queue finished';
+            return new Promise<string>(resolve => {
+                this._emptyResolvers.push(resolve);
             });
         }
 
-        const length = this.queue.length;
-        for (let i = 0; i < length; i++) {
-            if (!this.queue[0]) continue;
-            const timeout = this.queue[0].timeout;
+        while (this.queue.length > 0) {
+            if (this.paused) {
+                await new Promise<void>(resolve => {
+                    this._resumeResolvers.push(resolve);
+                });
+                continue;
+            }
+            const head = this.queue[0];
+            if (!head) break;
+            const timeout = head.timeout;
             await this.next();
-            await delayFor(timeout);
+            if (this.queue.length > 0) {
+                await delayFor(timeout);
+            }
         }
         return this;
     }
@@ -49,8 +62,17 @@ export class Queue {
     public async next() {
         if (this.paused) return;
         const item = this.queue.shift();
-        if (!item) return true;
-        return item.run(...item.args);
+        if (!item) {
+            this.flushEmptyResolvers();
+            return true;
+        }
+        try {
+            return await item.run(...item.args);
+        } finally {
+            if (this.queue.length === 0) {
+                this.flushEmptyResolvers();
+            }
+        }
     }
 
     /**
@@ -66,6 +88,8 @@ export class Queue {
      */
     public resume() {
         this.paused = false;
+        const resolvers = this._resumeResolvers.splice(0);
+        for (const resolve of resolvers) resolve();
         return this;
     }
 
@@ -76,7 +100,6 @@ export class Queue {
         this.queue.push({
             run: item.run,
             args: item.args,
-            time: Date.now(),
             timeout: item.timeout ?? this.options.timeout,
         });
         return this;

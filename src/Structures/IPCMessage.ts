@@ -18,12 +18,17 @@ export class BaseMessage {
          * Creates a Message ID for identifying it for further Usage such as on replies
          */
         this.nonce = message.nonce || generateNonce();
-        message.nonce = this.nonce;
+
+        const raw: RawMessage = {
+            ...message,
+            nonce: this.nonce,
+            _type: message._type ?? messageType.CUSTOM_MESSAGE,
+        };
 
         /**
          * Destructs the Message Object and initializes it on the Constructor
          */
-        this._raw = this.destructMessage(message);
+        this._raw = this.destructMessage(raw);
     }
 
     /**
@@ -33,8 +38,8 @@ export class BaseMessage {
         for (const [key, value] of Object.entries(message)) {
             this[key] = value;
         }
-        if (message.nonce) this.nonce = message.nonce;
-        this._type = message._type || messageType.CUSTOM_MESSAGE;
+        this.nonce = message.nonce as string;
+        this._type = message._type ?? messageType.CUSTOM_MESSAGE;
         return message;
     }
 
@@ -57,14 +62,14 @@ export class IPCMessage extends BaseMessage {
         /**
          * The Base Message, which is saved on the raw field.
          */
-        this.raw = new BaseMessage(message).toJSON();
+        this.raw = this.toJSON();
     }
 
     /**
      * Sends a message to the cluster's process/worker or to the ParentCluster.
      */
     public async send(message: object) {
-        if (typeof message !== 'object') throw new TypeError('The Message has to be a object');
+        if (!message || typeof message !== 'object') throw new TypeError('The Message has to be a object');
         const baseMessage = new BaseMessage({ ...message, _type: messageType.CUSTOM_MESSAGE });
         return this.instance.send(baseMessage.toJSON());
     }
@@ -73,8 +78,8 @@ export class IPCMessage extends BaseMessage {
      * Sends a Request to the cluster's process/worker or to the ParentCluster.
      */
     public async request(message: object) {
-        if (typeof message !== 'object') throw new TypeError('The Message has to be a object');
-        const baseMessage = new BaseMessage({ ...message, _type: messageType.CUSTOM_REQUEST, nonce: this.nonce });
+        if (!message || typeof message !== 'object') throw new TypeError('The Message has to be a object');
+        const baseMessage = new BaseMessage({ ...message, _type: messageType.CUSTOM_REQUEST, nonce: generateNonce() });
         return this.instance.request(baseMessage.toJSON());
     }
 
@@ -82,9 +87,8 @@ export class IPCMessage extends BaseMessage {
      * Sends a Reply to Message from the cluster's process/worker or the ParentCluster.
      */
     public async reply(message: object) {
-        if (typeof message !== 'object') throw new TypeError('The Message has to be a object');
+        if (!message || typeof message !== 'object') throw new TypeError('The Message has to be a object');
         const baseMessage = new BaseMessage({
-            ...message,
             _type: messageType.CUSTOM_REPLY,
             nonce: this.nonce,
             _result: message,

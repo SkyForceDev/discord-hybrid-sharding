@@ -1,5 +1,5 @@
 import { Serializable } from 'child_process';
-import { Worker as Worker_Thread, WorkerOptions, parentPort, workerData } from 'worker_threads';
+import { Worker as Worker_Thread, WorkerOptions, parentPort } from 'worker_threads';
 
 export interface WorkerThreadOptions extends WorkerOptions {
     clusterData: any;
@@ -34,11 +34,6 @@ export class Worker {
         return (this.process = new Worker_Thread(this.file, this.workerOptions));
     }
 
-    public respawn() {
-        this.kill();
-        return this.spawn();
-    }
-
     public kill() {
         this.process?.removeAllListeners();
         return this.process?.terminate();
@@ -48,12 +43,8 @@ export class Worker {
         return new Promise((resolve, reject) => {
             if (!this.process) return reject(new Error('Worker process does not exist'));
             try {
-                const canSend: unknown = this.process.postMessage(message);
-                if (canSend === false) {
-                    this.process.once('drain', () => resolve(this));
-                } else {
-                    resolve(this);
-                }
+                this.process.postMessage(message);
+                resolve(this);
             } catch (err) {
                 reject(err);
             }
@@ -71,19 +62,11 @@ export class WorkerClient {
         return new Promise<void>((resolve, reject) => {
             if (!this.ipc) return reject(new Error('Parent port is not available'));
             try {
-                const canSend: unknown = this.ipc.postMessage(message);
-                if (canSend === false) {
-                    this.ipc.once('drain', () => resolve());
-                } else {
-                    resolve();
-                }
+                this.ipc.postMessage(message);
+                resolve();
             } catch (err) {
                 reject(err);
             }
         });
-    }
-
-    public getData() {
-        return workerData;
     }
 }
