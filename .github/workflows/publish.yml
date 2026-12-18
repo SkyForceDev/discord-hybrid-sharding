@@ -3,9 +3,6 @@ name: Publish to npm
 on:
   release:
     types: [published]
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
@@ -35,10 +32,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20.x
+      - name: Setup Node.js 24.x
         uses: actions/setup-node@v4
         with:
-          node-version: 20.x
+          node-version: 24.x
           registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
 
@@ -55,13 +52,13 @@ jobs:
         run: npm run build
 
       - name: Publish to npm (Dry Run)
-        if: ${{ github.event.inputs.dry_run == 'true' || github.event.inputs.dry_run == true }}
-        run: npm publish --access public --tag ${{ github.event.inputs.tag || 'latest' }} --dry-run
+        if: ${{ inputs.dry_run }}
+        run: npm publish --access public --tag ${{ inputs.tag || 'latest' }} --dry-run
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Publish to npm (Live)
-        if: ${{ github.event.inputs.dry_run != 'true' && github.event.inputs.dry_run != true }}
-        run: npm publish --access public --tag ${{ github.event.inputs.tag || 'latest' }}
+        if: ${{ !inputs.dry_run }}
+        run: npm publish --access public --tag ${{ inputs.tag || 'latest' }}
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
