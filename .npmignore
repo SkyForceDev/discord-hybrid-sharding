@@ -6,5 +6,4 @@ CODE_OF_CONDUCT.md
 ./.vscode
 ./assests
 .test
-.jsdoc.conf.json
 package-lock.json
